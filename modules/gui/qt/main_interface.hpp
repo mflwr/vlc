@@ -53,6 +53,7 @@ class QMenu;
 class QSize;
 class QScreen;
 class QTimer;
+class QTabBar;
 class StandardPLPanel;
 struct vout_window_t;
 
@@ -121,6 +122,17 @@ protected:
     void createPlaylist();
     void createResumePanel( QWidget *w );
 
+    /* Local video tabs use one playlist input at a time. */
+    void createVideoTabs( QWidget * );
+    void openVideoTabs();
+    void activateVideoTab( int );
+    void closeVideoTab( int );
+    void forgetVideoTab( int playlistId );
+    void restoreVideoTab( int state );
+    void syncVideoTab( bool hasInput );
+    int videoTabIndex( int playlistId ) const;
+    int currentVideoTabId() const;
+
     /* Systray */
     void createSystray();
     void initSystray();
@@ -155,6 +167,17 @@ protected:
     BackgroundWidget    *bgWidget;
     PlaylistWidget      *playlistWidget;
     //VisualSelector      *visualSelector;
+
+    struct VideoTabState
+    {
+        int64_t time = 0;
+        bool paused = false;
+    };
+    QWidget *videoTabRow = nullptr;
+    QTabBar *videoTabs = nullptr;
+    QTimer *videoTabOpenTimer = nullptr;
+    QMap<int, VideoTabState> videoTabStates;
+    int pendingVideoTab = -1;
 
     /* resume panel */
     QWidget             *resumePanel;

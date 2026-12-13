@@ -60,9 +60,13 @@
 #include <QLabel>
 #include <QStackedWidget>
 #include <QScreen>
-#ifdef _WIN32
+#include <QFileDialog>
 #include <QFileInfo>
-#endif
+#include <QHBoxLayout>
+#include <QShortcut>
+#include <QSignalBlocker>
+#include <QTabBar>
+#include <QToolButton>
 
 #ifndef QT_NO_STATUSBAR
 # include <QStatusBar>
@@ -398,6 +402,10 @@ void MainInterface::createResumePanel( QWidget *w )
 }
 
 void MainInterface::showResumePanel( int64_t _time ) {
+    // A tab uses its own in-session position, not the global recent-file position.
+    if( videoTabStates.contains( currentVideoTabId() ) )
+        return;
+
     int setting = var_InheritInteger( p_intf, "qt-continue" );
 
     if( setting == 0 )
@@ -512,6 +520,8 @@ void MainInterface::createMainWidget( QSettings *creationSettings )
         creationSettings->value( "MainWindow/ToolbarPos", false ).toBool() ? 0: 3,
         controls );
 
+    createVideoTabs( main );
+
     /* Visualisation, disabled for now, they SUCK */
     #if 0
     visualSelector = new VisualSelector( p_intf );
@@ -536,6 +546,229 @@ void MainInterface::createMainWidget( QSettings *creationSettings )
 
     if ( b_interfaceOnTop )
         setWindowFlags( windowFlags() | Qt::WindowStaysOnTopHint );
+}
+
+void MainInterface::createVideoTabs( QWidget *parent )
+{
+    videoTabRow = new QWidget( parent );
+    auto *layout = new QHBoxLayout( videoTabRow );
+    layout->setContentsMargins( 4, 2, 4, 0 );
+
+    videoTabs = new QTabBar( videoTabRow );
+    videoTabs->setAccessibleName( qtr( "Video tabs" ) );
+    videoTabs->setTabsClosable( true );
+    videoTabs->setExpanding( false );
+    videoTabs->setElideMode( Qt::ElideMiddle );
+    videoTabs->setUsesScrollButtons( true );
+    videoTabOpenTimer = new QTimer( videoTabRow );
+    videoTabOpenTimer->setSingleShot( true );
+    connect( videoTabOpenTimer, &QTimer::timeout, this, [this]() { pendingVideoTab = -1; } );
+    layout->addWidget( videoTabs, 1 );
+
+    auto *open = new QToolButton( videoTabRow );
+    open->setText( QStringLiteral( "+" ) );
+    open->setAccessibleName( qtr( "Open videos in tabs" ) );
+    open->setToolTip( open->accessibleName() );
+    layout->addWidget( open );
+    mainLayout->insertWidget( mainLayout->indexOf( stackCentralW ), videoTabRow );
+
+    connect( open, &QToolButton::clicked, this, &MainInterface::openVideoTabs );
+    connect( videoTabs, &QTabBar::currentChanged, this, &MainInterface::activateVideoTab );
+    connect( videoTabs, &QTabBar::tabBarClicked, this, &MainInterface::activateVideoTab );
+    connect( videoTabs, &QTabBar::tabCloseRequested, this, &MainInterface::closeVideoTab );
+    connect( THEMIM, &MainInputManager::playlistItemRemoved,
+             this, &MainInterface::forgetVideoTab );
+    connect( THEMIM, &MainInputManager::inputChanged, this, &MainInterface::syncVideoTab );
+    connect( THEMIM->getIM(), &InputManager::playingStatusChanged,
+             this, &MainInterface::restoreVideoTab );
+
+    auto *next = new QShortcut( QKeySequence( QStringLiteral( "Ctrl+Tab" ) ), videoTabRow );
+    connect( next, &QShortcut::activated, this, [this]() {
+        if( videoTabs->count() > 1 )
+            videoTabs->setCurrentIndex( (videoTabs->currentIndex() + 1) % videoTabs->count() );
+    });
+}
+
+void MainInterface::openVideoTabs()
+{
+    const QStringList paths = QFileDialog::getOpenFileNames( this, qtr( "Open videos in tabs" ) );
+    if( paths.isEmpty() )
+        return;
+
+    int first = -1;
+    {
+        const QSignalBlocker block( videoTabs );
+        for( const QString &path : paths )
+        {
+            const QByteArray uri = QUrl::fromLocalFile( path ).toEncoded();
+            const QString name = QFileInfo( path ).fileName();
+            input_item_t *input = input_item_New( uri.constData(), qtu( name ) );
+            if( !input )
+                continue;
+
+            playlist_Lock( THEPL );
+            playlist_item_t *item = playlist_NodeAddInput( THEPL, input, THEPL->p_playing,
+                                                           PLAYLIST_END );
+            const int id = item ? item->i_id : -1;
+            playlist_Unlock( THEPL );
+            input_item_Release( input );
+            if( id < 0 )
+                continue;
+
+            videoTabStates.insert( id, VideoTabState() );
+            QString label = name;
+            const int index = videoTabs->addTab( label.replace( '&', "&&" ) );
+            videoTabs->setTabToolTip( index, path );
+            videoTabs->setTabData( index, id );
+            if( first < 0 )
+                first = index;
+        }
+        if( first >= 0 )
+            videoTabs->setCurrentIndex( first );
+    }
+    if( first >= 0 )
+        activateVideoTab( first );
+}
+
+int MainInterface::videoTabIndex( int playlistId ) const
+{
+    for( int i = 0; i < videoTabs->count(); ++i )
+        if( videoTabs->tabData( i ).toInt() == playlistId )
+            return i;
+    return -1;
+}
+
+void MainInterface::activateVideoTab( int index )
+{
+    if( index < 0 )
+        return;
+
+    const int id = videoTabs->tabData( index ).toInt();
+    if( pendingVideoTab == id )
+        return;
+
+    playlist_Lock( THEPL );
+    playlist_item_t *target = playlist_ItemGetById( THEPL, id );
+    if( target )
+    {
+        input_thread_t *current = playlist_CurrentInputLocked( THEPL );
+        playlist_item_t *source = current
+            ? playlist_ItemGetByInput( THEPL, input_GetItem( current ) ) : nullptr;
+        if( source && source != target && source->i_id != pendingVideoTab )
+        {
+            auto tab = videoTabStates.find( source->i_id );
+            const int state = var_GetInteger( current, "state" );
+            if( tab != videoTabStates.end() && ( state == PLAYING_S || state == PAUSE_S ) )
+            {
+                tab->time = qMax<int64_t>( 0, var_GetInteger( current, "time" ) );
+                tab->paused = state == PAUSE_S;
+            }
+        }
+        if( current )
+            vlc_object_release( current );
+        if( source != target || ( pendingVideoTab != -1 && pendingVideoTab != id ) )
+        {
+            pendingVideoTab = id;
+            videoTabOpenTimer->start( 20000 );
+            playlist_ViewPlay( THEPL, THEPL->p_playing, target );
+        }
+    }
+    playlist_Unlock( THEPL );
+}
+
+int MainInterface::currentVideoTabId() const
+{
+    input_thread_t *input = THEMIM->getInput();
+    if( !input )
+        return -1;
+
+    playlist_Lock( THEPL );
+    const playlist_item_t *item = playlist_ItemGetByInput( THEPL, input_GetItem( input ) );
+    const int id = item ? item->i_id : -1;
+    playlist_Unlock( THEPL );
+    return id;
+}
+
+void MainInterface::syncVideoTab( bool hasInput )
+{
+    if( !hasInput )
+        return;
+
+    const int index = videoTabIndex( currentVideoTabId() );
+    if( index >= 0 && pendingVideoTab < 0 )
+    {
+        const QSignalBlocker block( videoTabs );
+        videoTabs->setCurrentIndex( index );
+    }
+    restoreVideoTab( var_GetInteger( THEMIM->getInput(), "state" ) );
+}
+
+void MainInterface::restoreVideoTab( int state )
+{
+    if( pendingVideoTab < 0 ||
+        ( state != PLAYING_S && state != PAUSE_S && state != ERROR_S ) )
+        return;
+
+    input_thread_t *input = THEMIM->getInput();
+    if( !input )
+        return;
+
+    if( currentVideoTabId() != pendingVideoTab )
+        return;
+
+    const auto tab = videoTabStates.value( pendingVideoTab );
+    pendingVideoTab = -1;
+    videoTabOpenTimer->stop();
+    if( state == ERROR_S )
+        return;
+    if( tab.time > 0 && var_GetBool( input, "can-seek" ) )
+        var_SetInteger( input, "time", tab.time );
+    if( tab.paused && state != PAUSE_S )
+        var_SetInteger( input, "state", PAUSE_S );
+}
+
+void MainInterface::forgetVideoTab( int id )
+{
+    const int index = videoTabIndex( id );
+    if( index < 0 )
+        return;
+
+    if( pendingVideoTab == id )
+    {
+        pendingVideoTab = -1;
+        videoTabOpenTimer->stop();
+    }
+    videoTabStates.remove( id );
+    const QSignalBlocker block( videoTabs );
+    videoTabs->removeTab( index );
+}
+
+void MainInterface::closeVideoTab( int index )
+{
+    const int id = videoTabs->tabData( index ).toInt();
+    const bool wasSelected = index == videoTabs->currentIndex();
+    const bool wasPending = id == pendingVideoTab;
+    forgetVideoTab( id );
+
+    playlist_Lock( THEPL );
+    playlist_item_t *item = playlist_ItemGetById( THEPL, id );
+    if( item )
+    {
+        const bool interruptsSwitch = pendingVideoTab >= 0 &&
+                                      playlist_CurrentPlayingItem( THEPL ) == item;
+        if( wasPending )
+            playlist_Control( THEPL, PLAYLIST_STOP, pl_Locked );
+        playlist_NodeDelete( THEPL, item );
+        if( interruptsSwitch )
+        {
+            playlist_item_t *next = playlist_ItemGetById( THEPL, pendingVideoTab );
+            if( next )
+                playlist_ViewPlay( THEPL, THEPL->p_playing, next );
+        }
+    }
+    playlist_Unlock( THEPL );
+    if( wasSelected && videoTabs->currentIndex() >= 0 )
+        activateVideoTab( videoTabs->currentIndex() );
 }
 
 inline void MainInterface::initSystray()
@@ -886,6 +1119,7 @@ void MainInterface::setVideoFullScreen( bool fs )
     b_videoFullScreen = fs;
     if( fs )
     {
+        videoTabRow->hide();
         int numscreen = var_InheritInteger( p_intf, "qt-fullscreen-screennumber" );
 
         if ( numscreen >= 0 && numscreen < QGuiApplication::screens().length() )
@@ -1148,6 +1382,7 @@ void MainInterface::setMinimalView( bool b_minimal )
     bool b_statusBarVisible = statusBar()->isVisible();
 #endif
     bool b_inputCVisible = inputC->isVisible();
+    const bool tabsVisible = videoTabRow->isVisible();
 
     if( !isFullScreen() && !isMaximized() && b_minimal && !b_isWindowTiled )
     {
@@ -1163,6 +1398,8 @@ void MainInterface::setMinimalView( bool b_minimal )
 #endif
         if( b_inputCVisible )
             i_heightChange += inputC->height();
+        if( tabsVisible )
+            i_heightChange += videoTabRow->height();
 
         if( i_heightChange != 0 )
             resizeWindow( width(), height() - i_heightChange );
@@ -1174,6 +1411,7 @@ void MainInterface::setMinimalView( bool b_minimal )
     statusBar()->setVisible( !b_minimal && b_statusbarVisible );
 #endif
     inputC->setVisible( !b_minimal );
+    videoTabRow->setVisible( !b_minimal && !b_videoFullScreen );
 
     if( !isFullScreen() && !isMaximized() && !b_minimal && !b_isWindowTiled )
     {
@@ -1189,6 +1427,8 @@ void MainInterface::setMinimalView( bool b_minimal )
 #endif
         if( !b_inputCVisible && inputC->isVisible() )
             i_heightChange += inputC->height();
+        if( !tabsVisible && videoTabRow->isVisible() )
+            i_heightChange += videoTabRow->height();
 
         if( i_heightChange != 0 )
             resizeWindow( width(), height() + i_heightChange );
