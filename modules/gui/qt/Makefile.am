@@ -1080,6 +1080,7 @@ libqml_module_maininterface_a_QML = \
 	maininterface/qml/MenuTopbar.qml \
 	maininterface/qml/LocalTopbar.qml \
 	maininterface/qml/MainInterface.qml \
+	maininterface/qml/VideoTabs.qml \
 	maininterface/qml/MainViewLoader.qml \
 	maininterface/qml/MainDisplay.qml \
 	maininterface/qml/SideNavigationPane.qml \
@@ -2113,7 +2114,7 @@ qml_test_CXXFLAGS = $(AM_CXXFLAGS) $(QT_CFLAGS) -fPIC $(CXXFLAGS_qt) ${QT_QUICK_
 qml_test_LDADD = $(QT_INDIRECT_LIBS) ${QT_QUICK_TEST_LIBS} $(QT_LIBS) $(LIBS_qt) libqml_module_util.a
 qml_test_LDFLAGS = $(AM_LDFLAGS) $(QT_QUICK_TEST_LDFLAGS)
 check_PROGRAMS += qml_test
-EXTRA_DIST += tests/tst_FSM.qml
-TESTS += tests/tst_FSM.qml
+EXTRA_DIST += tests/tst_FSM.qml tests/tst_VideoTabs.qml
+TESTS += tests/tst_FSM.qml tests/tst_VideoTabs.qml
 endif
 endif

@@ -28,6 +28,7 @@
 #include <QObject>
 #include <QVector>
 #include <QVariantList>
+#include <QVariantMap>
 
 #include "media.hpp"
 #include "playlist_common.hpp"
@@ -125,6 +126,12 @@ public:
 
     Q_INVOKABLE void clear();
     Q_INVOKABLE void goTo(uint index, bool startPlaying = false);
+
+    Q_INVOKABLE PlaylistItem appendVideoTabItem(const QUrl &url);
+    Q_INVOKABLE bool playVideoTabItem(const PlaylistItem &item);
+    Q_INVOKABLE QVariantMap videoTabPlayback(const PlaylistItem &item) const;
+    Q_INVOKABLE bool restoreVideoTabPlayback(const PlaylistItem &item,
+                                             double position, bool paused);
 
     Q_INVOKABLE void append(const QVariantList&, bool startPlaying = false);
     Q_INVOKABLE void append(const QVariant&, bool startPlaying = false);

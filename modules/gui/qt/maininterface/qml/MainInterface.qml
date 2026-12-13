@@ -295,10 +295,27 @@ Item {
             }
         }
 
+        VideoTabs {
+            id: videoTabs
+            anchors.top: parent.top
+            anchors.left: parent.left
+            anchors.right: parent.right
+            height: visible ? implicitHeight : 0
+            visible: MainCtx.intfMainWindow.visibility !== Window.FullScreen
+                     && MainCtx.effectiveMainInterfaceMode !== MainCtx.MAININTERFACE_MODE_MINIMAL
+
+            playlist: MainPlaylistController
+            player: Player
+            onOpenRequested: addFiles(DialogsProvider.selectVideoTabFiles())
+        }
+
         Loader {
             id: viewLoader
 
-            anchors.fill: parent
+            anchors.top: videoTabs.bottom
+            anchors.left: parent.left
+            anchors.right: parent.right
+            anchors.bottom: parent.bottom
 
             focus: true
             // If there is depth buffer, clipping is not necessary:
