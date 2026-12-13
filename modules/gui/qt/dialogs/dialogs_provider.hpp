@@ -233,6 +233,7 @@ public slots:
     void destroyPopupMenu();
 
     void simpleOpenDialog( bool start = true );
+    QStringList selectVideoTabFiles();
 
     void openDialog();
     void openDiscDialog();

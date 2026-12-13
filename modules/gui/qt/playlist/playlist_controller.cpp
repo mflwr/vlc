@@ -743,6 +743,89 @@ void PlaylistController::goTo(uint index, bool startPlaying)
         vlc_playlist_Start( d->m_playlist );
 }
 
+PlaylistItem PlaylistController::appendVideoTabItem(const QUrl &url)
+{
+    Q_D(PlaylistController);
+    if (!url.isLocalFile() || url.toLocalFile().isEmpty())
+        return {};
+
+    const auto media = toMediaList({url});
+    if (media.isEmpty())
+        return {};
+
+    vlc_playlist_locker lock{d->m_playlist};
+    input_item_t *input = media.front().raw();
+    if (vlc_playlist_Append(d->m_playlist, &input, 1) != VLC_SUCCESS)
+        return {};
+    return PlaylistItem(vlc_playlist_Get(d->m_playlist,
+                                         vlc_playlist_Count(d->m_playlist) - 1));
+}
+
+bool PlaylistController::playVideoTabItem(const PlaylistItem &item)
+{
+    Q_D(PlaylistController);
+    if (!item)
+        return false;
+
+    vlc_playlist_locker lock{d->m_playlist};
+    const auto index = vlc_playlist_IndexOf(d->m_playlist, item.raw());
+    if (index < 0)
+        return false;
+
+    auto *player = vlc_playlist_GetPlayer(d->m_playlist);
+    if (vlc_playlist_GetCurrentIndex(d->m_playlist) == index
+        && vlc_player_GetCurrentMedia(player) == item.inputItem()
+        && vlc_player_IsStarted(player))
+        return true;
+    return vlc_playlist_PlayAt(d->m_playlist, index) == VLC_SUCCESS;
+}
+
+QVariantMap PlaylistController::videoTabPlayback(const PlaylistItem &item) const
+{
+    Q_D(const PlaylistController);
+    vlc_playlist_locker lock{d->m_playlist};
+    auto *player = vlc_playlist_GetPlayer(d->m_playlist);
+    if (!item || vlc_player_GetCurrentMedia(player) != item.inputItem())
+        return {};
+
+    const auto state = vlc_player_GetState(player);
+    if (state != VLC_PLAYER_STATE_PLAYING && state != VLC_PLAYER_STATE_PAUSED)
+        return {};
+
+    const double position = vlc_player_GetPosition(player);
+    if (!(position >= 0.0 && position < 1.0))
+        return {};
+    return {{QStringLiteral("position"), position},
+            {QStringLiteral("paused"), state == VLC_PLAYER_STATE_PAUSED}};
+}
+
+bool PlaylistController::restoreVideoTabPlayback(const PlaylistItem &item,
+                                                  double position, bool paused)
+{
+    Q_D(PlaylistController);
+    if (!item || !(position >= 0.0 && position < 1.0))
+        return false;
+
+    vlc_playlist_locker lock{d->m_playlist};
+    auto *player = vlc_playlist_GetPlayer(d->m_playlist);
+    if (vlc_player_GetCurrentMedia(player) != item.inputItem())
+        return false;
+
+    const auto state = vlc_player_GetState(player);
+    if (state != VLC_PLAYER_STATE_PLAYING && state != VLC_PLAYER_STATE_PAUSED)
+        return false;
+
+    if (position > 0.0)
+    {
+        if (!vlc_player_CanSeek(player))
+            return false;
+        vlc_player_SetPosition(player, position);
+    }
+    if (paused && state == VLC_PLAYER_STATE_PLAYING && vlc_player_CanPause(player))
+        vlc_player_Pause(player);
+    return true;
+}
+
 bool PlaylistController::isRandom() const
 {
     Q_D(const PlaylistController);

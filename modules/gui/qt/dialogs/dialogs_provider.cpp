@@ -703,6 +703,11 @@ QStringList DialogsProvider::showSimpleOpen( const QString& help,
     return res;
 }
 
+QStringList DialogsProvider::selectVideoTabFiles()
+{
+    return showSimpleOpen(qtr("Open Videos in Tabs"), EXT_FILTER_VIDEO);
+}
+
 void DialogsProvider::simpleOpenDialog(bool start)
 {
     QStringList urls = DialogsProvider::showSimpleOpen();

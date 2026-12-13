@@ -53,6 +53,7 @@ class PlaylistItem
     Q_GADGET
     QML_VALUE_TYPE(playlistItem)
 public:
+    Q_PROPERTY(QString id READ getId CONSTANT FINAL)
     Q_PROPERTY(QString title READ getTitle CONSTANT  FINAL)
     Q_PROPERTY(QString artist READ getArtist CONSTANT  FINAL)
     Q_PROPERTY(QString album READ getAlbum CONSTANT  FINAL)
@@ -79,6 +80,11 @@ public:
 
     bool isSelected() const;
     void setSelected(bool selected);
+
+    QString getId() const
+    {
+        return raw() ? QString::number(vlc_playlist_item_GetId(raw())) : QString{};
+    }
 
     QString getTitle() const;
 

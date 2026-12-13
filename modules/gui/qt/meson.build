@@ -645,6 +645,7 @@ qml_modules += {
         'maininterface/qml/LocalTopbar.qml',
         'maininterface/qml/MenuTopbar.qml',
         'maininterface/qml/MainInterface.qml',
+        'maininterface/qml/VideoTabs.qml',
         'maininterface/qml/MainViewLoader.qml',
         'maininterface/qml/MainDisplay.qml',
         'maininterface/qml/NoMedialibHome.qml',
@@ -980,6 +981,7 @@ qml_modules += {
 
 qml_tests = {
     'tst_FSM': files('tests/tst_FSM.qml'),
+    'tst_VideoTabs': files('tests/tst_VideoTabs.qml'),
 }
 
 qmllibs = []
