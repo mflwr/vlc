@@ -29732,3 +29732,23 @@ msgstr "Новая вкладка"
 #: modules/gui/qt/main_interface.cpp
 msgid "Drop a video file here"
 msgstr "Перетащите видео сюда"
+
+#: modules/gui/qt/main_interface.cpp
+msgid "Ask again when dropping videos"
+msgstr "Снова спрашивать при перетаскивании"
+
+#: modules/gui/qt/main_interface.cpp
+msgid "Where to open the video?"
+msgstr "Где открыть видео?"
+
+#: modules/gui/qt/main_interface.cpp
+msgid "In the current tab"
+msgstr "В текущей вкладке"
+
+#: modules/gui/qt/main_interface.cpp
+msgid "In a new tab"
+msgstr "В новой вкладке"
+
+#: modules/gui/qt/main_interface.cpp
+msgid "Remember my choice"
+msgstr "Запомнить выбор"

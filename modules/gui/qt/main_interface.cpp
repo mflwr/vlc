@@ -61,6 +61,8 @@
 #include <QStackedWidget>
 #include <QScreen>
 #include <QFileDialog>
+#include <QCheckBox>
+#include <QMessageBox>
 #include <QDragEnterEvent>
 #include <QDragMoveEvent>
 #include <QDropEvent>
@@ -83,6 +85,7 @@
 
 #include <QTimer>
 
+#include <vlc_interface.h>                    /* EXTENSIONS_VIDEO_CSV */
 #include <vlc_actions.h>                    /* Wheel event */
 #include <vlc_vout_display.h>               /* vout_thread_t and VOUT_ events */
 
@@ -592,6 +595,17 @@ void MainInterface::createVideoTabs( QWidget *parent )
     stackCentralW->addWidget( emptyVideoTabPage );
 
     connect( add, &QToolButton::clicked, this, &MainInterface::addEmptyVideoTab );
+    add->setContextMenuPolicy( Qt::CustomContextMenu );
+    connect( add, &QToolButton::customContextMenuRequested, this, [this, add]( const QPoint &pos ) {
+        QMenu menu( add );
+        auto *reset = menu.addAction( qtr( "Ask again when dropping videos" ) );
+        reset->setEnabled( videoDropMode() != VideoDropMode::Ask );
+        if( menu.exec( add->mapToGlobal( pos ) ) == reset )
+        {
+            settings->remove( QStringLiteral( "MainWindow/video-drop-mode" ) );
+            settings->sync();
+        }
+    });
     connect( open, &QPushButton::clicked, this, &MainInterface::chooseVideoTabFile );
     connect( videoTabs, &QTabBar::currentChanged, this, &MainInterface::activateVideoTab );
     connect( videoTabs, &QTabBar::tabBarClicked, this, [this]( int index ) {
@@ -613,13 +627,19 @@ void MainInterface::createVideoTabs( QWidget *parent )
     });
 }
 
+int MainInterface::insertEmptyVideoTab()
+{
+    const QSignalBlocker block( videoTabs );
+    const int index = videoTabs->addTab( qtr( "New video tab" ) );
+    videoTabs->setTabData( index, nextEmptyVideoTabId-- );
+    return index;
+}
+
 void MainInterface::addEmptyVideoTab()
 {
-    int index;
+    const int index = insertEmptyVideoTab();
     {
         const QSignalBlocker block( videoTabs );
-        index = videoTabs->addTab( qtr( "New video tab" ) );
-        videoTabs->setTabData( index, nextEmptyVideoTabId-- );
         videoTabs->setCurrentIndex( index );
     }
     activateVideoTab( index );
@@ -643,11 +663,11 @@ void MainInterface::chooseVideoTabFile()
         openVideoTabFile( id, path );
 }
 
-bool MainInterface::openVideoTabFile( int emptyId, const QString &path )
+bool MainInterface::openVideoTabFile( int tabId, const QString &path )
 {
-    const int index = videoTabIndex( emptyId );
+    const int index = videoTabIndex( tabId );
     const QFileInfo file( path );
-    if( emptyId >= -1 || index < 0 || !file.isFile() )
+    if( index < 0 || !file.isFile() )
         return false;
 
     const QByteArray uri = QUrl::fromLocalFile( file.absoluteFilePath() ).toEncoded();
@@ -660,19 +680,124 @@ bool MainInterface::openVideoTabFile( int emptyId, const QString &path )
     const playlist_item_t *item = playlist_NodeAddInput( THEPL, input, THEPL->p_playing,
                                                          PLAYLIST_END );
     const int id = item ? item->i_id : -1;
+    if( item && tabId >= 0 )
+    {
+        // Remove the previous playlist entry, not its file. Changing tabs does not do this.
+        if( pendingVideoTab == tabId )
+        {
+            pendingVideoTab = -1;
+            videoTabOpenTimer->stop();
+            playlist_Control( THEPL, PLAYLIST_STOP, pl_Locked );
+        }
+        if( playlist_item_t *previous = playlist_ItemGetById( THEPL, tabId ) )
+            playlist_NodeDelete( THEPL, previous );
+    }
     playlist_Unlock( THEPL );
     input_item_Release( input );
     if( id < 0 )
         return false;
 
+    videoTabStates.remove( tabId );
     videoTabStates.insert( id, VideoTabState() );
     QString label = name;
     videoTabs->setTabText( index, label.replace( '&', "&&" ) );
     videoTabs->setTabToolTip( index, file.absoluteFilePath() );
     videoTabs->setTabData( index, id );
-    if( index == videoTabs->currentIndex() )
-        activateVideoTab( index );
+    {
+        const QSignalBlocker block( videoTabs );
+        videoTabs->setCurrentIndex( index );
+    }
+    activateVideoTab( index );
     return true;
+}
+
+MainInterface::VideoDropMode MainInterface::videoDropMode() const
+{
+    const int saved = settings->value( QStringLiteral( "MainWindow/video-drop-mode" ) ).toInt();
+    if( saved == static_cast<int>( VideoDropMode::Current ) )
+        return VideoDropMode::Current;
+    if( saved == static_cast<int>( VideoDropMode::NewTab ) )
+        return VideoDropMode::NewTab;
+    return VideoDropMode::Ask;
+}
+
+bool MainInterface::queueVideoDrop( QDropEvent *event )
+{
+    const auto urls = event->mimeData()->urls();
+    if( urls.size() != 1 || !urls.front().isLocalFile() ||
+        !( event->possibleActions() & Qt::CopyAction ) )
+        return false;
+
+    const QFileInfo file( urls.front().toLocalFile() );
+    const auto suffix = file.suffix().toLower();
+    static const char *const videoExtensions[] = { EXTENSIONS_VIDEO_CSV };
+    bool isVideo = false;
+    for( const char *extension : videoExtensions )
+        if( suffix == QLatin1String( extension ) )
+        {
+            isVideo = true;
+            break;
+        }
+    if( !isVideo || !file.isFile() )
+        return false;
+
+    // Release the OS drag operation before presenting a modal dialog.
+    if( videoDropPending )
+    {
+        event->ignore();
+        return true;
+    }
+    videoDropPending = true;
+    const int index = videoTabs->currentIndex();
+    const int tabId = index >= 0 ? videoTabs->tabData( index ).toInt() : -1;
+    const QString path = file.absoluteFilePath();
+    QTimer::singleShot( 0, this, [this, path, tabId]() {
+        openDroppedVideo( path, tabId );
+        videoDropPending = false;
+    });
+    event->setDropAction( Qt::CopyAction );
+    event->accept();
+    return true;
+}
+
+void MainInterface::openDroppedVideo( const QString &path, int currentId )
+{
+    auto mode = videoDropMode();
+    bool remember = false;
+    if( mode == VideoDropMode::Ask )
+    {
+        QMessageBox dialog( QMessageBox::Question, qtr( "Where to open the video?" ),
+                            QFileInfo( path ).fileName(), QMessageBox::Cancel, this );
+        dialog.setTextFormat( Qt::PlainText );
+        auto *current = dialog.addButton( qtr( "In the current tab" ), QMessageBox::AcceptRole );
+        auto *newTab = dialog.addButton( qtr( "In a new tab" ), QMessageBox::ActionRole );
+        auto *save = new QCheckBox( qtr( "Remember my choice" ), &dialog );
+        dialog.setCheckBox( save );
+        dialog.setDefaultButton( current );
+        dialog.exec();
+        if( dialog.clickedButton() == current )
+            mode = VideoDropMode::Current;
+        else if( dialog.clickedButton() == newTab )
+            mode = VideoDropMode::NewTab;
+        else
+            return;
+        remember = save->isChecked();
+    }
+
+    const bool create = mode == VideoDropMode::NewTab || videoTabIndex( currentId ) < 0;
+    const int targetId = create ? videoTabs->tabData( insertEmptyVideoTab() ).toInt() : currentId;
+    if( !openVideoTabFile( targetId, path ) )
+    {
+        if( create )
+            forgetVideoTab( targetId );
+        return;
+    }
+    if( remember )
+    {
+        settings->setValue( QStringLiteral( "MainWindow/video-drop-mode" ),
+                            static_cast<int>( mode ) );
+        settings->sync();
+    }
 }
 
 int MainInterface::videoTabIndex( int playlistId ) const
@@ -1871,7 +1996,10 @@ void MainInterface::changeEvent(QEvent *event)
  ************************************************************************/
 void MainInterface::dropEvent(QDropEvent *event)
 {
-    // An empty tab accepts files only through its own drop area.
+    if( queueVideoDrop( event ) )
+        return;
+
+    // Other files follow VLC's existing behavior.
     if( stackCentralW->currentWidget() == emptyVideoTabPage )
         event->ignore();
     else
@@ -1951,17 +2079,11 @@ void MainInterface::dropEventPlay( QDropEvent *event, bool b_play, bool b_playli
 }
 void MainInterface::dragEnterEvent(QDragEnterEvent *event)
 {
-    if( stackCentralW->currentWidget() == emptyVideoTabPage )
-        event->ignore();
-    else
-        event->acceptProposedAction();
+    event->acceptProposedAction();
 }
 void MainInterface::dragMoveEvent(QDragMoveEvent *event)
 {
-    if( stackCentralW->currentWidget() == emptyVideoTabPage )
-        event->ignore();
-    else
-        event->acceptProposedAction();
+    event->acceptProposedAction();
 }
 void MainInterface::dragLeaveEvent(QDragLeaveEvent *event)
 {
@@ -2039,6 +2161,9 @@ bool MainInterface::eventFilter( QObject *obj, QEvent *event )
           event->type() == QEvent::Drop ) )
     {
         auto *drop = static_cast<QDropEvent *>( event );
+        if( event->type() == QEvent::Drop && queueVideoDrop( drop ) )
+            return true;
+
         const auto urls = drop->mimeData()->urls();
         const int id = selectedEmptyVideoTab();
         // Copy is the drag protocol's non-destructive action; VLC only reads the file.
