@@ -101,6 +101,20 @@ static int IntfBossCB( vlc_object_t *p_this, const char *psz_variable,
 static int IntfRaiseMainCB( vlc_object_t *p_this, const char *psz_variable,
                            vlc_value_t old_val, vlc_value_t new_val,
                            void *param );
+static int VideoTabKeyCB( vlc_object_t *, const char *, vlc_value_t,
+                          vlc_value_t value, void *param )
+{
+    const int key = value.i_int;
+    if( key == ( KEY_MODIFIER_CTRL | KEY_TAB ) ||
+        key == ( KEY_MODIFIER_CTRL | KEY_MODIFIER_SHIFT | KEY_TAB ) )
+    {
+        // A native video window reports its keys from a video-output thread.
+        auto *window = static_cast<MainInterface *>( param );
+        QMetaObject::invokeMethod( window, "cycleVideoTabs", Qt::QueuedConnection,
+                                   Q_ARG( int, (key & KEY_MODIFIER_SHIFT) ? -1 : 1 ) );
+    }
+    return VLC_SUCCESS;
+}
 
 const QEvent::Type MainInterface::ToolbarsNeedRebuild =
         (QEvent::Type)QEvent::registerEventType();
@@ -257,6 +271,7 @@ MainInterface::MainInterface( intf_thread_t *_p_intf ) : QVLCMW( _p_intf )
     var_AddCallback( p_intf->obj.libvlc, "intf-toggle-fscontrol", IntfShowCB, p_intf );
     var_AddCallback( p_intf->obj.libvlc, "intf-boss", IntfBossCB, p_intf );
     var_AddCallback( p_intf->obj.libvlc, "intf-show", IntfRaiseMainCB, p_intf );
+    var_AddCallback( p_intf->obj.libvlc, "key-pressed", VideoTabKeyCB, this );
 
     /* Register callback for the intf-popupmenu variable */
     var_AddCallback( p_intf->obj.libvlc, "intf-popupmenu", PopupMenuCB, p_intf );
@@ -281,6 +296,7 @@ MainInterface::MainInterface( intf_thread_t *_p_intf ) : QVLCMW( _p_intf )
 
 MainInterface::~MainInterface()
 {
+    var_DelCallback( p_intf->obj.libvlc, "key-pressed", VideoTabKeyCB, this );
     /* Unsure we hide the videoWidget before destroying it */
     if( stackCentralOldWidget == videoWidget )
         showTab( bgWidget );
@@ -570,6 +586,13 @@ void MainInterface::createVideoTabs( QWidget *parent )
     videoTabOpenTimer = new QTimer( videoTabRow );
     videoTabOpenTimer->setSingleShot( true );
     connect( videoTabOpenTimer, &QTimer::timeout, this, [this]() { pendingVideoTab = -1; } );
+    videoTabFullscreenTimer = new QTimer( this );
+    videoTabFullscreenTimer->setSingleShot( true );
+    connect( videoTabFullscreenTimer, &QTimer::timeout, this, [this]() {
+        // A failed or audio-only input cannot replace a fullscreen video output.
+        if( b_videoFullScreen && !THEMIM->getIM()->hasVideo() )
+            setVideoFullScreen( false );
+    });
     layout->addWidget( videoTabs, 1 );
 
     auto *add = new QToolButton( videoTabRow );
@@ -620,11 +643,48 @@ void MainInterface::createVideoTabs( QWidget *parent )
     connect( THEMIM->getIM(), &InputManager::playingStatusChanged,
              this, &MainInterface::restoreVideoTab );
 
-    auto *next = new QShortcut( QKeySequence( QStringLiteral( "Ctrl+Tab" ) ), videoTabRow );
-    connect( next, &QShortcut::activated, this, [this]() {
-        if( videoTabs->count() > 1 )
-            videoTabs->setCurrentIndex( (videoTabs->currentIndex() + 1) % videoTabs->count() );
-    });
+    // The tab strip itself is hidden in fullscreen; the window shortcut is not.
+    auto *next = new QShortcut( QKeySequence( Qt::CTRL | Qt::Key_Tab ), this );
+    auto *prev = new QShortcut( QKeySequence( Qt::CTRL | Qt::SHIFT | Qt::Key_Tab ), this );
+    next->setAutoRepeat( false );
+    prev->setAutoRepeat( false );
+    connect( next, &QShortcut::activated, this, [this]() { cycleVideoTabs( 1 ); } );
+    connect( prev, &QShortcut::activated, this, [this]() { cycleVideoTabs( -1 ); } );
+}
+
+void MainInterface::cycleVideoTabs( int direction )
+{
+    const int count = videoTabs->count();
+    const int selected = videoTabs->currentIndex();
+    if( count < 2 || selected < 0 || QApplication::activeModalWidget() )
+        return;
+
+    bool fullscreenVideo = b_videoFullScreen;
+    if( !fullscreenVideo )
+    {
+        // Also cover a standalone native video output (no embedded Qt window).
+        if( auto *vout = THEMIM->getVout() )
+        {
+            fullscreenVideo = var_GetBool( vout, "fullscreen" );
+            vlc_object_release( vout );
+        }
+    }
+    const bool skipEmpty = fullscreenVideo || isFullScreen();
+    const int step = direction < 0 ? -1 : 1;
+    for( int offset = 1; offset < count; ++offset )
+    {
+        const int index = ( selected + count + step * offset ) % count;
+        if( skipEmpty && videoTabs->tabData( index ).toInt() < 0 )
+            continue;
+        if( fullscreenVideo )
+        {
+            // The replacement output inherits fullscreen from the playlist.
+            var_SetBool( THEPL, "fullscreen", true );
+            videoTabFullscreenTimer->start( 5000 );
+        }
+        videoTabs->setCurrentIndex( index );
+        return;
+    }
 }
 
 int MainInterface::insertEmptyVideoTab()
@@ -1205,7 +1265,11 @@ void MainInterface::getVideoSlot( struct vout_window_t *p_wnd,
     *res = videoWidget->request( p_wnd );
     if( *res ) /* The videoWidget is available */
     {
-        setVideoFullScreen( fullscreen );
+        const bool switching = videoTabFullscreenTimer->isActive();
+        if( switching )
+            videoTabFullscreenTimer->stop();
+        if( !switching || !b_videoFullScreen )
+            setVideoFullScreen( fullscreen || switching );
 
         /* Consider the video active now */
         showVideo();
@@ -1239,7 +1303,9 @@ void MainInterface::releaseVideoSlot( bool forced )
     assert( videoWidget );
     videoWidget->release( forced );
     setVideoOnTop( false );
-    setVideoFullScreen( false );
+    // The old output can be destroyed before the next tab creates its output.
+    if( forced || !videoTabFullscreenTimer->isActive() )
+        setVideoFullScreen( false );
     hideResumePanel();
 
     if( stackCentralW->currentWidget() == videoWidget )
@@ -1317,6 +1383,8 @@ void MainInterface::videoSizeChanged( int w, int h )
 
 void MainInterface::setVideoFullScreen( bool fs )
 {
+    if( !fs )
+        videoTabFullscreenTimer->stop();
     b_videoFullScreen = fs;
     if( fs )
     {
@@ -2112,6 +2180,15 @@ void MainInterface::keyPressEvent( QKeyEvent *e )
 
 void MainInterface::handleKeyPress( QKeyEvent *e )
 {
+    const auto mods = e->modifiers();
+    if( ( e->key() == Qt::Key_Tab || e->key() == Qt::Key_Backtab ) &&
+        ( mods == Qt::ControlModifier || mods == ( Qt::ControlModifier | Qt::ShiftModifier ) ) )
+    {
+        // The separate fullscreen controller also forwards Qt key events here.
+        cycleVideoTabs( e->key() == Qt::Key_Backtab || ( mods & Qt::ShiftModifier ) ? -1 : 1 );
+        e->accept();
+        return;
+    }
     if( ( ( e->modifiers() & Qt::ControlModifier ) && ( e->key() == Qt::Key_H ) ) ||
         ( b_minimalView && !b_videoFullScreen && e->key() == Qt::Key_Escape ) )
     {

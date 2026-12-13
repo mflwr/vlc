@@ -187,6 +187,7 @@ protected:
     bool videoDropPending = false;
     QTabBar *videoTabs = nullptr;
     QTimer *videoTabOpenTimer = nullptr;
+    QTimer *videoTabFullscreenTimer = nullptr;
     QMap<int, VideoTabState> videoTabStates;
     int pendingVideoTab = -1;
 
@@ -267,6 +268,7 @@ protected slots:
     void showCryptedLabel( bool );
 
     void handleKeyPress( QKeyEvent * );
+    void cycleVideoTabs( int direction );
 
     void resizeStack( int w, int h )
     {
