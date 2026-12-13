@@ -29724,3 +29724,11 @@ msgstr "AAAA; "
 #: modules/gui/qt/ui/vlm.h:299
 msgid "Media Manager List"
 msgstr "Список настроек медиаменеджера"
+
+#: modules/gui/qt/main_interface.cpp
+msgid "New video tab"
+msgstr "Новая вкладка"
+
+#: modules/gui/qt/main_interface.cpp
+msgid "Drop a video file here"
+msgstr "Перетащите видео сюда"

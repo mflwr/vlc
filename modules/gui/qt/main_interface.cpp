@@ -61,6 +61,10 @@
 #include <QStackedWidget>
 #include <QScreen>
 #include <QFileDialog>
+#include <QDragEnterEvent>
+#include <QDragMoveEvent>
+#include <QDropEvent>
+#include <QPushButton>
 #include <QFileInfo>
 #include <QHBoxLayout>
 #include <QShortcut>
@@ -565,16 +569,36 @@ void MainInterface::createVideoTabs( QWidget *parent )
     connect( videoTabOpenTimer, &QTimer::timeout, this, [this]() { pendingVideoTab = -1; } );
     layout->addWidget( videoTabs, 1 );
 
-    auto *open = new QToolButton( videoTabRow );
-    open->setText( QStringLiteral( "+" ) );
-    open->setAccessibleName( qtr( "Open videos in tabs" ) );
-    open->setToolTip( open->accessibleName() );
-    layout->addWidget( open );
+    auto *add = new QToolButton( videoTabRow );
+    add->setText( QStringLiteral( "+" ) );
+    add->setAccessibleName( qtr( "New video tab" ) );
+    add->setToolTip( add->accessibleName() );
+    layout->addWidget( add );
     mainLayout->insertWidget( mainLayout->indexOf( stackCentralW ), videoTabRow );
 
-    connect( open, &QToolButton::clicked, this, &MainInterface::openVideoTabs );
+    emptyVideoTabPage = new QWidget( stackCentralW );
+    emptyVideoTabPage->setAcceptDrops( true );
+    emptyVideoTabPage->installEventFilter( this );
+    auto *emptyLayout = new QVBoxLayout( emptyVideoTabPage );
+    emptyLayout->setContentsMargins( 24, 24, 24, 24 );
+    auto *hint = new QLabel( qtr( "Drop a video file here" ), emptyVideoTabPage );
+    hint->setAlignment( Qt::AlignCenter );
+    hint->setWordWrap( true );
+    auto *open = new QPushButton( qtr( "Open" ), emptyVideoTabPage );
+    emptyLayout->addStretch();
+    emptyLayout->addWidget( hint );
+    emptyLayout->addWidget( open, 0, Qt::AlignHCenter );
+    emptyLayout->addStretch();
+    stackCentralW->addWidget( emptyVideoTabPage );
+
+    connect( add, &QToolButton::clicked, this, &MainInterface::addEmptyVideoTab );
+    connect( open, &QPushButton::clicked, this, &MainInterface::chooseVideoTabFile );
     connect( videoTabs, &QTabBar::currentChanged, this, &MainInterface::activateVideoTab );
-    connect( videoTabs, &QTabBar::tabBarClicked, this, &MainInterface::activateVideoTab );
+    connect( videoTabs, &QTabBar::tabBarClicked, this, [this]( int index ) {
+        // currentChanged handles clicks that select a different tab.
+        if( index >= 0 && index == videoTabs->currentIndex() )
+            activateVideoTab( index );
+    });
     connect( videoTabs, &QTabBar::tabCloseRequested, this, &MainInterface::closeVideoTab );
     connect( THEMIM, &MainInputManager::playlistItemRemoved,
              this, &MainInterface::forgetVideoTab );
@@ -589,45 +613,66 @@ void MainInterface::createVideoTabs( QWidget *parent )
     });
 }
 
-void MainInterface::openVideoTabs()
+void MainInterface::addEmptyVideoTab()
 {
-    const QStringList paths = QFileDialog::getOpenFileNames( this, qtr( "Open videos in tabs" ) );
-    if( paths.isEmpty() )
-        return;
-
-    int first = -1;
+    int index;
     {
         const QSignalBlocker block( videoTabs );
-        for( const QString &path : paths )
-        {
-            const QByteArray uri = QUrl::fromLocalFile( path ).toEncoded();
-            const QString name = QFileInfo( path ).fileName();
-            input_item_t *input = input_item_New( uri.constData(), qtu( name ) );
-            if( !input )
-                continue;
-
-            playlist_Lock( THEPL );
-            playlist_item_t *item = playlist_NodeAddInput( THEPL, input, THEPL->p_playing,
-                                                           PLAYLIST_END );
-            const int id = item ? item->i_id : -1;
-            playlist_Unlock( THEPL );
-            input_item_Release( input );
-            if( id < 0 )
-                continue;
-
-            videoTabStates.insert( id, VideoTabState() );
-            QString label = name;
-            const int index = videoTabs->addTab( label.replace( '&', "&&" ) );
-            videoTabs->setTabToolTip( index, path );
-            videoTabs->setTabData( index, id );
-            if( first < 0 )
-                first = index;
-        }
-        if( first >= 0 )
-            videoTabs->setCurrentIndex( first );
+        index = videoTabs->addTab( qtr( "New video tab" ) );
+        videoTabs->setTabData( index, nextEmptyVideoTabId-- );
+        videoTabs->setCurrentIndex( index );
     }
-    if( first >= 0 )
-        activateVideoTab( first );
+    activateVideoTab( index );
+}
+
+int MainInterface::selectedEmptyVideoTab() const
+{
+    const int index = videoTabs->currentIndex();
+    const int id = index >= 0 ? videoTabs->tabData( index ).toInt() : -1;
+    return id < -1 ? id : -1;
+}
+
+void MainInterface::chooseVideoTabFile()
+{
+    const int id = selectedEmptyVideoTab();
+    if( id == -1 )
+        return;
+
+    const QString path = QFileDialog::getOpenFileName( this, qtr( "Open File" ) );
+    if( !path.isEmpty() )
+        openVideoTabFile( id, path );
+}
+
+bool MainInterface::openVideoTabFile( int emptyId, const QString &path )
+{
+    const int index = videoTabIndex( emptyId );
+    const QFileInfo file( path );
+    if( emptyId >= -1 || index < 0 || !file.isFile() )
+        return false;
+
+    const QByteArray uri = QUrl::fromLocalFile( file.absoluteFilePath() ).toEncoded();
+    const QString name = file.fileName();
+    input_item_t *input = input_item_New( uri.constData(), qtu( name ) );
+    if( !input )
+        return false;
+
+    playlist_Lock( THEPL );
+    const playlist_item_t *item = playlist_NodeAddInput( THEPL, input, THEPL->p_playing,
+                                                         PLAYLIST_END );
+    const int id = item ? item->i_id : -1;
+    playlist_Unlock( THEPL );
+    input_item_Release( input );
+    if( id < 0 )
+        return false;
+
+    videoTabStates.insert( id, VideoTabState() );
+    QString label = name;
+    videoTabs->setTabText( index, label.replace( '&', "&&" ) );
+    videoTabs->setTabToolTip( index, file.absoluteFilePath() );
+    videoTabs->setTabData( index, id );
+    if( index == videoTabs->currentIndex() )
+        activateVideoTab( index );
+    return true;
 }
 
 int MainInterface::videoTabIndex( int playlistId ) const
@@ -647,9 +692,11 @@ void MainInterface::activateVideoTab( int index )
     if( pendingVideoTab == id )
         return;
 
+    const bool empty = id < -1;
     playlist_Lock( THEPL );
-    playlist_item_t *target = playlist_ItemGetById( THEPL, id );
-    if( target )
+    playlist_item_t *target = empty ? nullptr : playlist_ItemGetById( THEPL, id );
+    const bool hasTarget = target != nullptr;
+    if( empty || hasTarget )
     {
         input_thread_t *current = playlist_CurrentInputLocked( THEPL );
         playlist_item_t *source = current
@@ -666,7 +713,13 @@ void MainInterface::activateVideoTab( int index )
         }
         if( current )
             vlc_object_release( current );
-        if( source != target || ( pendingVideoTab != -1 && pendingVideoTab != id ) )
+        if( empty )
+        {
+            pendingVideoTab = -1;
+            videoTabOpenTimer->stop();
+            playlist_Control( THEPL, PLAYLIST_STOP, pl_Locked );
+        }
+        else if( source != target || ( pendingVideoTab != -1 && pendingVideoTab != id ) )
         {
             pendingVideoTab = id;
             videoTabOpenTimer->start( 20000 );
@@ -674,6 +727,15 @@ void MainInterface::activateVideoTab( int index )
         }
     }
     playlist_Unlock( THEPL );
+
+    if( empty )
+    {
+        hideResumePanel();
+        stackWidgetsSizes[emptyVideoTabPage] = stackCentralW->size().expandedTo( QSize( 360, 190 ) );
+        showTab( emptyVideoTabPage );
+    }
+    else if( hasTarget && stackCentralW->currentWidget() == emptyVideoTabPage )
+        showTab( bgWidget );
 }
 
 int MainInterface::currentVideoTabId() const
@@ -691,6 +753,12 @@ int MainInterface::currentVideoTabId() const
 
 void MainInterface::syncVideoTab( bool hasInput )
 {
+    if( selectedEmptyVideoTab() != -1 )
+    {
+        if( !hasInput )
+            showTab( emptyVideoTabPage );
+        return;
+    }
     if( !hasInput )
         return;
 
@@ -745,13 +813,16 @@ void MainInterface::forgetVideoTab( int id )
 
 void MainInterface::closeVideoTab( int index )
 {
+    if( index < 0 || index >= videoTabs->count() )
+        return;
+
     const int id = videoTabs->tabData( index ).toInt();
     const bool wasSelected = index == videoTabs->currentIndex();
     const bool wasPending = id == pendingVideoTab;
     forgetVideoTab( id );
 
     playlist_Lock( THEPL );
-    playlist_item_t *item = playlist_ItemGetById( THEPL, id );
+    playlist_item_t *item = id >= 0 ? playlist_ItemGetById( THEPL, id ) : nullptr;
     if( item )
     {
         const bool interruptsSwitch = pendingVideoTab >= 0 &&
@@ -767,8 +838,13 @@ void MainInterface::closeVideoTab( int index )
         }
     }
     playlist_Unlock( THEPL );
-    if( wasSelected && videoTabs->currentIndex() >= 0 )
-        activateVideoTab( videoTabs->currentIndex() );
+    if( wasSelected )
+    {
+        if( videoTabs->currentIndex() >= 0 )
+            activateVideoTab( videoTabs->currentIndex() );
+        else if( stackCentralW->currentWidget() == emptyVideoTabPage )
+            showTab( bgWidget );
+    }
 }
 
 inline void MainInterface::initSystray()
@@ -1795,7 +1871,11 @@ void MainInterface::changeEvent(QEvent *event)
  ************************************************************************/
 void MainInterface::dropEvent(QDropEvent *event)
 {
-    dropEventPlay( event, true );
+    // An empty tab accepts files only through its own drop area.
+    if( stackCentralW->currentWidget() == emptyVideoTabPage )
+        event->ignore();
+    else
+        dropEventPlay( event, true );
 }
 
 /**
@@ -1871,11 +1951,17 @@ void MainInterface::dropEventPlay( QDropEvent *event, bool b_play, bool b_playli
 }
 void MainInterface::dragEnterEvent(QDragEnterEvent *event)
 {
-     event->acceptProposedAction();
+    if( stackCentralW->currentWidget() == emptyVideoTabPage )
+        event->ignore();
+    else
+        event->acceptProposedAction();
 }
 void MainInterface::dragMoveEvent(QDragMoveEvent *event)
 {
-     event->acceptProposedAction();
+    if( stackCentralW->currentWidget() == emptyVideoTabPage )
+        event->ignore();
+    else
+        event->acceptProposedAction();
 }
 void MainInterface::dragLeaveEvent(QDragLeaveEvent *event)
 {
@@ -1948,6 +2034,29 @@ void MainInterface::closeEvent( QCloseEvent *e )
 
 bool MainInterface::eventFilter( QObject *obj, QEvent *event )
 {
+    if( obj == emptyVideoTabPage &&
+        ( event->type() == QEvent::DragEnter || event->type() == QEvent::DragMove ||
+          event->type() == QEvent::Drop ) )
+    {
+        auto *drop = static_cast<QDropEvent *>( event );
+        const auto urls = drop->mimeData()->urls();
+        const int id = selectedEmptyVideoTab();
+        // Copy is the drag protocol's non-destructive action; VLC only reads the file.
+        if( id == -1 || !( drop->possibleActions() & Qt::CopyAction ) ||
+            urls.size() != 1 || !urls.front().isLocalFile() ||
+            !QFileInfo( urls.front().toLocalFile() ).isFile() )
+            drop->ignore();
+        else if( event->type() != QEvent::Drop ||
+                 openVideoTabFile( id, urls.front().toLocalFile() ) )
+        {
+            drop->setDropAction( Qt::CopyAction );
+            drop->accept();
+        }
+        else
+            drop->ignore();
+        return true;
+    }
+
     if ( event->type() == MainInterface::ToolbarsNeedRebuild ) {
         event->accept();
         recreateToolbars();

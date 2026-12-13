@@ -124,7 +124,10 @@ protected:
 
     /* Local video tabs use one playlist input at a time. */
     void createVideoTabs( QWidget * );
-    void openVideoTabs();
+    void addEmptyVideoTab();
+    void chooseVideoTabFile();
+    bool openVideoTabFile( int emptyId, const QString &path );
+    int selectedEmptyVideoTab() const;
     void activateVideoTab( int );
     void closeVideoTab( int );
     void forgetVideoTab( int playlistId );
@@ -174,6 +177,8 @@ protected:
         bool paused = false;
     };
     QWidget *videoTabRow = nullptr;
+    QWidget *emptyVideoTabPage = nullptr;
+    int nextEmptyVideoTabId = -2; // Positive IDs belong to playlist items; -1 means no tab.
     QTabBar *videoTabs = nullptr;
     QTimer *videoTabOpenTimer = nullptr;
     QMap<int, VideoTabState> videoTabStates;
